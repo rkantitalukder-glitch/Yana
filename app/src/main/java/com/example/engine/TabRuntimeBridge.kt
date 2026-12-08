@@ -110,6 +110,15 @@ class TabRuntimeBridge(
     const val TAB_COUNT = 4
     private const val ASSET_WORKER_URL = "https://appassets.androidplatform.net/ext/worker.html"
     private val MEDIA_BLOCK_EXTENSIONS = listOf(".mp4", ".webm", ".mp3")
+    private val CAPTCHA_MEDIA_ALLOW_MARKERS =
+      listOf("recaptcha", "hcaptcha", "cloudflare", "arkose", "funcaptcha", "geetest", "gstatic.com/recaptcha")
+
+    fun isMediaRequestBlocked(url: String, mediaBlockingActive: Boolean): Boolean {
+      if (!mediaBlockingActive) return false
+      val lower = url.lowercase(Locale.US)
+      if (!MEDIA_BLOCK_EXTENSIONS.any { lower.contains(it) }) return false
+      return CAPTCHA_MEDIA_ALLOW_MARKERS.none { lower.contains(it) }
+    }
 
     fun buildAssetLoader(ctx: Context): WebViewAssetLoader =
       WebViewAssetLoader.Builder()
@@ -267,18 +276,23 @@ class TabRuntimeBridge(
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
               val rawMsg = consoleMessage.message().orEmpty()
               val level = consoleMessage.messageLevel()
-              if (level == ConsoleMessage.MessageLevel.ERROR) {
+              val src = consoleMessage.sourceId().orEmpty()
+              if (level == ConsoleMessage.MessageLevel.ERROR || level == ConsoleMessage.MessageLevel.WARNING) {
                 val msg = rawMsg.take(200)
                 if (msg.isNotBlank()) {
                   Log.e("MetaWebViewT${slotIndex + 1}", msg)
                   appendLog(slotIndex, "[WebErr] $msg")
                 }
               } else if (
-                rawMsg.contains("[MetaCaptcha", ignoreCase = true) ||
+                rawMsg.contains("[Meta", ignoreCase = true) ||
                   rawMsg.contains("[Ext", ignoreCase = true) ||
                   rawMsg.contains("captcha", ignoreCase = true) ||
                   rawMsg.contains("solver", ignoreCase = true) ||
-                  consoleMessage.sourceId().orEmpty().contains(".local", ignoreCase = true)
+                  rawMsg.contains("Extension", ignoreCase = true) ||
+                  rawMsg.contains("Uncaught", ignoreCase = true) ||
+                  rawMsg.contains("Script error", ignoreCase = true) ||
+                  src.contains(".local", ignoreCase = true) ||
+                  src.contains("ext-", ignoreCase = true)
               ) {
                 val msg = rawMsg.take(200)
                 Log.d("MetaWebViewT${slotIndex + 1}", msg)
@@ -359,9 +373,8 @@ class TabRuntimeBridge(
               extHelper.maybeInterceptExtensionResource(request)?.let { return it }
 
               val url = request.url?.toString().orEmpty()
-              val lower = url.lowercase(Locale.US)
 
-              if (mediaBlockEnabled[slotIndex] && MEDIA_BLOCK_EXTENSIONS.any { lower.contains(it) }) {
+              if (isMediaRequestBlocked(url, mediaBlockEnabled[slotIndex])) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
               }
 
@@ -386,7 +399,7 @@ class TabRuntimeBridge(
                 extHelper.injectMatchingScripts(view, safeUrl, "document_start", slotIndex)
                 extHelper.notifyTabNavigationEvent(
                   slotIndex,
-                  activeTabIds[slotIndex],
+                  1000 + slotIndex,
                   "loading",
                   safeUrl,
                   "onCommitted",
@@ -411,7 +424,7 @@ class TabRuntimeBridge(
                   extHelper.reinitializeCaptchaSolvers(view, safeUrl, slotIndex)
                   extHelper.notifyTabNavigationEvent(
                     slotIndex,
-                    activeTabIds[slotIndex],
+                    1000 + slotIndex,
                     "complete",
                     safeUrl,
                     "onCompleted",
@@ -436,7 +449,7 @@ class TabRuntimeBridge(
                 extHelper.reinitializeCaptchaSolvers(view, safeUrl, slotIndex)
                 extHelper.notifyTabNavigationEvent(
                   slotIndex,
-                  activeTabIds[slotIndex],
+                  1000 + slotIndex,
                   "complete",
                   safeUrl,
                   "onCompleted",

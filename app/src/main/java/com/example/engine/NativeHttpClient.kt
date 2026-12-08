@@ -1,19 +1,57 @@
 package com.example.engine
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 object NativeHttpClient {
+  private val sessionCookies = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+  private val sharedCookieJar =
+    object : CookieJar {
+      override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        val host = url.host
+        val list = sessionCookies.getOrPut(host) { mutableListOf() }
+        synchronized(list) {
+          for (c in cookies) {
+            list.removeAll { it.name == c.name && it.domain == c.domain && it.path == c.path }
+            if (c.expiresAt > System.currentTimeMillis()) {
+              list.add(c)
+            }
+          }
+        }
+      }
+
+      override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        val matching = mutableListOf<Cookie>()
+        for ((_, list) in sessionCookies) {
+          synchronized(list) {
+            list.removeAll { it.expiresAt <= now }
+            for (c in list) {
+              if (c.matches(url)) matching.add(c)
+            }
+          }
+        }
+        return matching
+      }
+    }
+
   val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
-      .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(12, TimeUnit.SECONDS)
-      .writeTimeout(10, TimeUnit.SECONDS)
+      .connectTimeout(20, TimeUnit.SECONDS)
+      .readTimeout(35, TimeUnit.SECONDS)
+      .writeTimeout(20, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
+      .cookieJar(sharedCookieJar)
       .build()
   }
 
@@ -31,9 +69,29 @@ object NativeHttpClient {
     headers: Map<String, String>,
     body: String,
   ): FetchResponse {
+    val bodyBytes =
+      if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) {
+        null
+      } else {
+        body.toByteArray(Charsets.UTF_8)
+      }
+    return executeBytes(url, method, headers, bodyBytes)
+  }
+
+  fun executeBytes(
+    url: String,
+    method: String,
+    headers: Map<String, String>,
+    bodyBytes: ByteArray?,
+  ): FetchResponse {
     val builder = Request.Builder().url(url)
     for ((k, v) in headers) {
-      if (k.isNotBlank() && !k.equals("Accept-Encoding", ignoreCase = true) && !k.equals("Host", ignoreCase = true) && !k.equals("Content-Length", ignoreCase = true)) {
+      if (
+        k.isNotBlank() &&
+          !k.equals("Accept-Encoding", ignoreCase = true) &&
+          !k.equals("Host", ignoreCase = true) &&
+          !k.equals("Content-Length", ignoreCase = true)
+      ) {
         builder.header(k, v)
       }
     }
@@ -45,7 +103,8 @@ object NativeHttpClient {
       val contentType =
         (headers["Content-Type"] ?: headers["content-type"] ?: "application/json")
           .toMediaTypeOrNull()
-      builder.method(upper, body.toRequestBody(contentType))
+      val payload = bodyBytes ?: ByteArray(0)
+      builder.method(upper, payload.toRequestBody(contentType))
     }
 
     client.newCall(builder.build()).execute().use { resp ->

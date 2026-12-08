@@ -346,15 +346,26 @@ class ExtensionRepository(private val context: Context) {
           rule.matches.any { m ->
             m.contains("recaptcha", ignoreCase = true) ||
               m.contains("hcaptcha", ignoreCase = true) ||
-              m.contains("challenges.cloudflare", ignoreCase = true)
+              m.contains("challenges.cloudflare", ignoreCase = true) ||
+              m.contains("arkoselabs", ignoreCase = true) ||
+              m.contains("funcaptcha", ignoreCase = true) ||
+              m.contains("geetest", ignoreCase = true)
           }
         if (requireAllFrames && !rule.allFrames && !isExplicitCaptchaRule) continue
         if (runAtFilter != null && !matchesRunAt(rule.runAt, runAtFilter)) continue
         val included =
           rule.matches.any { pattern ->
-            matchGlobPattern(pattern, url) ||
-              (pattern.contains("/recaptcha/api2", ignoreCase = true) &&
-                matchGlobPattern(pattern.replace("/recaptcha/api2", "/recaptcha/enterprise", ignoreCase = true), url))
+            val candidates = linkedSetOf(pattern)
+            if (pattern.contains("/recaptcha/api2", ignoreCase = true)) {
+              candidates.add(pattern.replace("/recaptcha/api2", "/recaptcha/enterprise", ignoreCase = true))
+            }
+            if (pattern.contains("google.com/recaptcha", ignoreCase = true)) {
+              candidates.addAll(candidates.toList().map { it.replace("google.com/recaptcha", "recaptcha.net/recaptcha", ignoreCase = true) })
+            }
+            if (pattern.contains("recaptcha.net/recaptcha", ignoreCase = true)) {
+              candidates.addAll(candidates.toList().map { it.replace("recaptcha.net/recaptcha", "google.com/recaptcha", ignoreCase = true) })
+            }
+            candidates.any { matchGlobPattern(it, url) }
           }
         val excluded = rule.excludeMatches.any { matchGlobPattern(it, url) }
         if (included && !excluded) {
@@ -365,23 +376,28 @@ class ExtensionRepository(private val context: Context) {
     return result
   }
 
-  fun rewriteUrlForDnr(url: String, resourceType: String = "sub_frame"): String {
+  fun rewriteUrlForDnr(
+    url: String,
+    resourceType: String = "sub_frame",
+    extraRules: List<DnrQueryRedirectRule> = emptyList(),
+  ): String {
     if (!url.startsWith("http://") && !url.startsWith("https://")) return url
     var current = url
-    for (ext in _extensions.value) {
-      if (!ext.enabled || ext.dnrRedirectRules.isEmpty()) continue
-      for (rule in ext.dnrRedirectRules) {
-        if (
-          rule.resourceTypes.isNotEmpty() &&
-            rule.resourceTypes.none { it.equals(resourceType, ignoreCase = true) }
-        ) {
-          continue
-        }
-        val regex = runCatching { Regex(rule.regexFilter, RegexOption.IGNORE_CASE) }.getOrNull() ?: continue
-        if (!regex.containsMatchIn(current)) continue
-        if (rule.queryParams.isNotEmpty()) {
-          current = replaceOrAddQueryParams(current, rule.queryParams)
-        }
+    val allRuleSets =
+      _extensions.value
+        .filter { it.enabled && it.dnrRedirectRules.isNotEmpty() }
+        .flatMap { it.dnrRedirectRules } + extraRules
+    for (rule in allRuleSets) {
+      if (
+        rule.resourceTypes.isNotEmpty() &&
+          rule.resourceTypes.none { it.equals(resourceType, ignoreCase = true) }
+      ) {
+        continue
+      }
+      val regex = runCatching { Regex(rule.regexFilter, RegexOption.IGNORE_CASE) }.getOrNull() ?: continue
+      if (!regex.containsMatchIn(current)) continue
+      if (rule.queryParams.isNotEmpty()) {
+        current = replaceOrAddQueryParams(current, rule.queryParams)
       }
     }
     return current
