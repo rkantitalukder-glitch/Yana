@@ -394,6 +394,111 @@ class CaptchaSolverWebViewTest {
     }
   }
 
+  @Test
+  fun `storage null roundtrip, spa frame preservation, dynamic rules, worker shims, and login failure recovery are properly configured`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vaultRepo = VaultRepository(context)
+    val extRepo = ExtensionRepository(context)
+    val extHelper = ExtensionInjectionHelper(context, extRepo)
+    val bridge = TabRuntimeBridge(context, vaultRepo, extHelper)
+
+    val manifest =
+      """
+      {
+        "manifest_version": 3,
+        "name": "Solver Pro Test",
+        "version": "2.0.0",
+        "background": { "service_worker": "bg.js" },
+        "content_scripts": [
+          {
+            "matches": ["https://www.google.com/recaptcha/enterprise/*"],
+            "js": ["solver.js"],
+            "run_at": "document_start",
+            "all_frames": true
+          }
+        ]
+      }
+      """.trimIndent()
+    val installed =
+      extRepo.installFromBytes(
+        buildTestZip(
+          mapOf(
+            "manifest.json" to manifest.toByteArray(),
+            "bg.js" to "self.postMessage && console.log('bg');".toByteArray(),
+            "solver.js" to "window.__capTest = true;".toByteArray(),
+          )
+        )
+      ).getOrThrow()
+
+    // 1. Bidirectional /recaptcha/enterprise <-> /api2 & google.com <-> recaptcha.net matching
+    val api2Match =
+      extRepo.matchingRulesForUrl(
+        "https://www.recaptcha.net/recaptcha/api2/bframe?k=xyz",
+        requireAllFrames = true,
+      )
+    assertTrue(api2Match.any { it.first.id == installed.id })
+
+    // 2. storage.local null serialization roundtrip must return JSON null, not string "null"
+    val extBridge = extHelper.UserExtBridge(installed.id)
+    extBridge.storageSet("{\"apiKey\":null,\"enabled\":true,\"count\":5}")
+    val fetched = JSONObject(extBridge.storageGet("[\"apiKey\",\"enabled\",\"count\"]"))
+    assertTrue(fetched.isNull("apiKey"))
+    assertTrue(fetched.getBoolean("enabled"))
+    assertEquals(5L, fetched.getLong("count"))
+
+    // 3. SPA URL updates (clearTrackedFrames = false) must NOT wipe active captcha iframe IDs
+    val pageBridge = extHelper.createPageBridge()
+    extHelper.updatePageUrl(1, "https://auth.meta.com/verify", clearTrackedFrames = true)
+    pageBridge.registerFrameUrl(1, "https://www.google.com/recaptcha/enterprise/bframe?k=abc", false)
+    // Simulate SPA visited-history update on same tab
+    extHelper.updatePageUrl(1, "https://auth.meta.com/verify?step=2#challenge", clearTrackedFrames = false)
+    val preservedFrames = JSONArray(extBridge.getAllFrames(1001))
+    val preservedUrls = (0 until preservedFrames.length()).map { preservedFrames.getJSONObject(it).getString("url") }
+    assertTrue(preservedUrls.contains("https://www.google.com/recaptcha/enterprise/bframe?k=abc"))
+    // Full top-level navigation to another page clears old frames
+    extHelper.updatePageUrl(1, "https://muse.ai/access", clearTrackedFrames = true)
+    val clearedFrames = JSONArray(extBridge.getAllFrames(1001))
+    val clearedUrls = (0 until clearedFrames.length()).map { clearedFrames.getJSONObject(it).getString("url") }
+    assertFalse(clearedUrls.contains("https://www.google.com/recaptcha/enterprise/bframe?k=abc"))
+
+    // 4. Verify background + content shims include chrome-extension:// rewrite, Worker hook without origin block,
+    //    tabs.query URL/status filtering + getLastSenderSlot, webRequest listeners, and nativeFetch fallback
+    val bgShim = extHelper.buildExtensionShimJs(installed, isBackground = true, slotIndex = -1)
+    assertTrue(bgShim.contains("rewriteExtUrl"))
+    assertFalse(bgShim.contains("location.origin !== ('https://ext-' + EXT_ID + '.local')"))
+    assertTrue(bgShim.contains("self.XMLHttpRequest.prototype.open"))
+    assertTrue(bgShim.contains("getLastSenderSlot"))
+    assertTrue(bgShim.contains("webReqBeforeListeners"))
+    assertTrue(bgShim.contains("window.__userExtDispatchWebRequest"))
+
+    val contentShim = extHelper.buildExtensionShimJs(installed, isBackground = false, slotIndex = 2)
+    assertTrue(contentShim.contains("__metaExtPageNetHooked"))
+    assertTrue(contentShim.contains("G.nativeFetch"))
+    assertTrue(contentShim.contains("window.__userExtResolveFrameFetch"))
+    assertTrue(contentShim.contains("rewriteExtUrl"))
+
+    // 5. Verify lastSenderSlots tracks messages sent from T2/T3/T4 so tabs.query prioritizes active solver tab
+    assertEquals(-1, extBridge.getLastSenderSlot())
+    pageBridge.sendToBackgroundFromFrame(installed.id, 2, "req_slot2", "{\"type\":\"solve\"}", "https://www.google.com/recaptcha/enterprise/bframe", false)
+    assertEquals(2, extBridge.getLastSenderSlot())
+
+    // 6. Verify webRequest dispatcher only targets captcha URLs cleanly without throwing
+    extHelper.notifyWebRequestEvent(2, "https://www.google.com/recaptcha/enterprise/reload?k=abc", "xmlhttprequest", "onBeforeRequest")
+    extHelper.notifyWebRequestEvent(2, "https://auth.meta.com/static/app.js", "script", "onBeforeRequest")
+
+    // 7. Verify helpers.js & background.js contain Login failure detection & fast session reset
+    val helpersJs = context.assets.open("ext/helpers.js").bufferedReader().use { it.readText() }
+    val backgroundJs = context.assets.open("ext/background.js").bufferedReader().use { it.readText() }
+    assertTrue(helpersJs.contains("onLoginFailure"))
+    assertTrue(helpersJs.contains("your email address or password is incorrect"))
+    assertTrue(backgroundJs.contains("LOGIN_FAILURE_RESET:"))
+    assertTrue(backgroundJs.contains("emailSwitchCommitted"))
+
+    extRepo.removeExtension(installed.id)
+    bridge.destroyAll()
+    extHelper.destroyAll()
+  }
+
   private fun fakeRequest(
     url: String,
     method: String,

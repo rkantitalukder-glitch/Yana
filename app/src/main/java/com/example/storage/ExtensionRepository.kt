@@ -342,33 +342,7 @@ class ExtensionRepository(private val context: Context) {
     for (ext in _extensions.value) {
       if (!ext.enabled) continue
       for (rule in ext.contentScripts) {
-        val isExplicitCaptchaRule =
-          rule.matches.any { m ->
-            m.contains("recaptcha", ignoreCase = true) ||
-              m.contains("hcaptcha", ignoreCase = true) ||
-              m.contains("challenges.cloudflare", ignoreCase = true) ||
-              m.contains("arkoselabs", ignoreCase = true) ||
-              m.contains("funcaptcha", ignoreCase = true) ||
-              m.contains("geetest", ignoreCase = true)
-          }
-        if (requireAllFrames && !rule.allFrames && !isExplicitCaptchaRule) continue
-        if (runAtFilter != null && !matchesRunAt(rule.runAt, runAtFilter)) continue
-        val included =
-          rule.matches.any { pattern ->
-            val candidates = linkedSetOf(pattern)
-            if (pattern.contains("/recaptcha/api2", ignoreCase = true)) {
-              candidates.add(pattern.replace("/recaptcha/api2", "/recaptcha/enterprise", ignoreCase = true))
-            }
-            if (pattern.contains("google.com/recaptcha", ignoreCase = true)) {
-              candidates.addAll(candidates.toList().map { it.replace("google.com/recaptcha", "recaptcha.net/recaptcha", ignoreCase = true) })
-            }
-            if (pattern.contains("recaptcha.net/recaptcha", ignoreCase = true)) {
-              candidates.addAll(candidates.toList().map { it.replace("recaptcha.net/recaptcha", "google.com/recaptcha", ignoreCase = true) })
-            }
-            candidates.any { matchGlobPattern(it, url) }
-          }
-        val excluded = rule.excludeMatches.any { matchGlobPattern(it, url) }
-        if (included && !excluded) {
+        if (matchesRuleForUrl(rule, url, runAtFilter, requireAllFrames)) {
           result.add(ext to rule)
         }
       }
@@ -403,17 +377,56 @@ class ExtensionRepository(private val context: Context) {
     return current
   }
 
-  private fun matchesRunAt(ruleRunAt: String, targetRunAt: String): Boolean {
-    val normRule = ruleRunAt.trim().lowercase(java.util.Locale.US)
-    val normTarget = targetRunAt.trim().lowercase(java.util.Locale.US)
-    return when (normTarget) {
-      "document_start" -> normRule == "document_start"
-      "document_idle" -> normRule != "document_start"
-      else -> normRule == normTarget
-    }
-  }
-
   companion object {
+    fun matchesRuleForUrl(
+      rule: ContentScriptRule,
+      url: String,
+      runAtFilter: String? = null,
+      requireAllFrames: Boolean = false,
+    ): Boolean {
+      if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+      val isExplicitCaptchaRule =
+        rule.matches.any { m ->
+          m.contains("recaptcha", ignoreCase = true) ||
+            m.contains("hcaptcha", ignoreCase = true) ||
+            m.contains("challenges.cloudflare", ignoreCase = true) ||
+            m.contains("arkoselabs", ignoreCase = true) ||
+            m.contains("funcaptcha", ignoreCase = true) ||
+            m.contains("geetest", ignoreCase = true)
+        }
+      if (requireAllFrames && !rule.allFrames && !isExplicitCaptchaRule) return false
+      if (runAtFilter != null && !matchesRunAt(rule.runAt, runAtFilter)) return false
+      val included =
+        rule.matches.any { pattern ->
+          val candidates = linkedSetOf(pattern)
+          if (pattern.contains("/recaptcha/api2", ignoreCase = true)) {
+            candidates.add(pattern.replace("/recaptcha/api2", "/recaptcha/enterprise", ignoreCase = true))
+          }
+          if (pattern.contains("/recaptcha/enterprise", ignoreCase = true)) {
+            candidates.add(pattern.replace("/recaptcha/enterprise", "/recaptcha/api2", ignoreCase = true))
+          }
+          if (pattern.contains("google.com/recaptcha", ignoreCase = true)) {
+            candidates.addAll(candidates.toList().map { it.replace("google.com/recaptcha", "recaptcha.net/recaptcha", ignoreCase = true) })
+          }
+          if (pattern.contains("recaptcha.net/recaptcha", ignoreCase = true)) {
+            candidates.addAll(candidates.toList().map { it.replace("recaptcha.net/recaptcha", "google.com/recaptcha", ignoreCase = true) })
+          }
+          candidates.any { matchGlobPattern(it, url) }
+        }
+      val excluded = rule.excludeMatches.any { matchGlobPattern(it, url) }
+      return included && !excluded
+    }
+
+    private fun matchesRunAt(ruleRunAt: String, targetRunAt: String): Boolean {
+      val normRule = ruleRunAt.trim().lowercase(java.util.Locale.US)
+      val normTarget = targetRunAt.trim().lowercase(java.util.Locale.US)
+      return when (normTarget) {
+        "document_start" -> normRule == "document_start"
+        "document_idle" -> normRule != "document_start"
+        else -> normRule == normTarget
+      }
+    }
+
     fun findZipOffset(bytes: ByteArray): Int {
       require(bytes.size >= 4) { "File too small to be a valid .zip or .crx extension" }
       // Direct ZIP: PK\x03\x04

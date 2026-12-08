@@ -373,23 +373,46 @@ class TabRuntimeBridge(
               extHelper.maybeInterceptExtensionResource(request)?.let { return it }
 
               val url = request.url?.toString().orEmpty()
+              val rType =
+                if (request.isForMainFrame) {
+                  "main_frame"
+                } else {
+                  val pathL = (request.url?.path ?: "").lowercase(Locale.US)
+                  when {
+                    pathL.endsWith(".js") || pathL.endsWith(".mjs") -> "script"
+                    pathL.endsWith(".wasm") -> "other"
+                    pathL.contains("/recaptcha/api2/payload") ||
+                      pathL.contains("/recaptcha/enterprise/payload") ||
+                      pathL.contains("/recaptcha/api2/reload") ||
+                      pathL.contains("/recaptcha/enterprise/reload") ||
+                      pathL.contains("/recaptcha/api2/userverify") ||
+                      pathL.contains("/recaptcha/enterprise/userverify") -> "xmlhttprequest"
+                    else -> "sub_frame"
+                  }
+                }
+              extHelper.notifyWebRequestEvent(slotIndex, url, rType, "onBeforeRequest")
 
               if (isMediaRequestBlocked(url, mediaBlockEnabled[slotIndex])) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
               }
 
-              return extHelper.maybeInterceptSubframeForExtensions(
-                request,
-                getSlotCookieManager(slotIndex),
-                slotIndex,
-              )
+              val intercepted =
+                extHelper.maybeInterceptSubframeForExtensions(
+                  request,
+                  getSlotCookieManager(slotIndex),
+                  slotIndex,
+                )
+              if (intercepted != null) {
+                extHelper.notifyWebRequestEvent(slotIndex, url, rType, "onCompleted")
+              }
+              return intercepted
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
               val safeUrl = url.orEmpty()
               tabUrls.set(slotIndex, safeUrl)
               tabStatuses.set(slotIndex, "loading")
-              extHelper.updatePageUrl(slotIndex, safeUrl)
+              extHelper.updatePageUrl(slotIndex, safeUrl, clearTrackedFrames = true)
               extHelper.updatePageStatus(slotIndex, "loading")
               updateSlotState(slotIndex) {
                 it.copy(currentUrl = safeUrl, isLoading = true)
@@ -413,7 +436,7 @@ class TabRuntimeBridge(
               if (safeUrl.isNotBlank() && safeUrl != tabUrls.get(slotIndex)) {
                 tabUrls.set(slotIndex, safeUrl)
                 tabStatuses.set(slotIndex, "complete")
-                extHelper.updatePageUrl(slotIndex, safeUrl)
+                extHelper.updatePageUrl(slotIndex, safeUrl, clearTrackedFrames = false)
                 extHelper.updatePageStatus(slotIndex, "complete")
                 updateSlotState(slotIndex) {
                   it.copy(currentUrl = safeUrl, isLoading = false, pageProgress = 100)
@@ -438,7 +461,7 @@ class TabRuntimeBridge(
               val safeUrl = view.url?.takeIf { it.isNotBlank() } ?: url.orEmpty()
               tabUrls.set(slotIndex, safeUrl)
               tabStatuses.set(slotIndex, "complete")
-              extHelper.updatePageUrl(slotIndex, safeUrl)
+              extHelper.updatePageUrl(slotIndex, safeUrl, clearTrackedFrames = false)
               extHelper.updatePageStatus(slotIndex, "complete")
               updateSlotState(slotIndex) {
                 it.copy(currentUrl = safeUrl, isLoading = false, pageProgress = 100)

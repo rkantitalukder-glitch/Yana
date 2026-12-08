@@ -1803,21 +1803,47 @@ async function stepMetaOtpSwitchTempMail(ctx) {
   }
   await clickElement(ctx.tabId, continueTargets);
 
-  // Step 2: As soon as Continue leads back to OTP prompt (or finishes transition), immediately proceed to Muse AI
-  const switched = await waitForTransitionOrScreen(
-    ctx,
-    await getTabUrl(ctx.tabId),
-    CODE_SCREEN_TARGETS,
-    META_FAST.transitionWait
-  );
-  if (!switched || switched.kind !== "screen_matched") {
+  // Step 2: Confirm the email-edit form actually submitted and left the email input screen
+  // before jumping to Muse AI (prevents jumping before Meta commits the Temp Mail address).
+  const switchCommitDeadline = Date.now() + 6500;
+  let emailSwitchCommitted = false;
+  while (Date.now() < switchCommitDeadline) {
+    if (!globalState.isRunning || (ctx.runToken && activeRunToken !== ctx.runToken)) {
+      throw new Error("Aborted");
+    }
     const activeId = await syncActiveTabId(ctx.tabId, { stickToPreferred: true });
     if (activeId) {
       ctx.tabId = activeId;
       currentTabId = activeId;
     }
-    await waitForTabComplete(ctx.tabId, 3500);
-    await waitForElement(ctx.tabId, CODE_SCREEN_TARGETS, 2200).catch(() => null);
+    const stillOnEmail = await isOnEmailScreen(ctx.tabId).catch(() => false);
+    const st = await getMuseVerificationState(ctx.tabId).catch(() => null);
+    if (st && st.onLoginFailure) {
+      throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+    }
+    if (
+      !stillOnEmail &&
+      st &&
+      !st.isLoading &&
+      (st.hasEnabledOtpInputs ||
+        st.onHumanVerification ||
+        st.onWaitlist ||
+        st.onWelcomeMuse ||
+        (await waitForElement(ctx.tabId, CODE_SCREEN_TARGETS, 120).catch(() => null)))
+    ) {
+      emailSwitchCommitted = true;
+      break;
+    }
+    await waitTick(90);
+  }
+  if (!emailSwitchCommitted) {
+    await waitForTransitionOrScreen(
+      ctx,
+      await getTabUrl(ctx.tabId),
+      CODE_SCREEN_TARGETS,
+      META_FAST.transitionWait
+    );
+    await waitForTabComplete(ctx.tabId, 2500);
   }
   sendLog(`Meta switched to Temp Mail (${ctx.email}); jumping to Muse AI...`);
 }
@@ -1837,6 +1863,9 @@ async function stepOpenMuse(ctx) {
 
 async function handleMuseProfileAndPasswordFlow(ctx) {
   let state = await getMuseVerificationState(ctx.tabId);
+  if (state.onLoginFailure) {
+    throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+  }
   const canUsePasswordInstead = Boolean(
     ctx.museUsedSavedProfile || ctx.passedMuseOtpStage || ctx.inLogoutRecovery
   );
@@ -1959,6 +1988,9 @@ async function handleMuseProfileAndPasswordFlow(ctx) {
         4500
       );
       state = await getMuseVerificationState(ctx.tabId);
+      if (state.onLoginFailure) {
+        throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+      }
       if (state.onMetaQuest) {
         sendLog(`Meta Quest appeared after login — redirecting to ${MUSE_ACCESS_URL} ...`);
         const nav = await navigateAndWait(MUSE_ACCESS_URL, WAITS.pageLoad, ctx.tabId);
@@ -2384,6 +2416,9 @@ async function stepFillMuseCode(ctx) {
   }
 
   const preState = await getMuseVerificationState(ctx.tabId);
+  if (preState.onLoginFailure) {
+    throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+  }
   if (preState.onWaitlist || preState.onHumanVerification || preState.onSelfieUpload) {
     ctx.passedMuseOtpStage = true;
     sendLog("Muse already moved past OTP screen.");
@@ -2397,6 +2432,9 @@ async function stepFillMuseCode(ctx) {
     if (shouldAbort()) throw new Error("Aborted");
 
     const curPreState = await getMuseVerificationState(ctx.tabId);
+    if (curPreState.onLoginFailure) {
+      throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+    }
     if (curPreState.onWaitlist || curPreState.onHumanVerification || curPreState.onSelfieUpload) {
       ctx.passedMuseOtpStage = true;
       return;
@@ -2479,6 +2517,9 @@ async function stepFillMuseCode(ctx) {
       }
 
       const state = await getMuseVerificationState(ctx.tabId);
+      if (state.onLoginFailure) {
+        throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+      }
       if (state.onMetaQuest) {
         sendLog('Meta Quest redirect detected after OTP — jumping to https://muse.ai/access ...');
         const nav = await navigateAndWait("https://muse.ai/access", WAITS.pageLoad, ctx.tabId);
@@ -2770,6 +2811,10 @@ async function stepHandleVerificationAndSelfie(ctx) {
 
     const state = await getMuseVerificationState(ctx.tabId);
     const curUrlLower = String(state.url || (await getTabUrl(ctx.tabId)) || "").toLowerCase();
+
+    if (state.onLoginFailure) {
+      throw new Error("LOGIN_FAILURE_RESET:Your email address or password is incorrect");
+    }
 
     if (state.onWaitlist) {
       sendLog("Loading complete — Join Waitlist detected.");
@@ -4953,7 +4998,8 @@ async function executeStepWithRetry(stepName, ctx) {
         activeRunToken !== ctx.runToken ||
         msg === "Aborted" ||
         msg.startsWith("PASSWORD_HIDE_RESET:") ||
-        msg.startsWith("ACCESS_DENIED_RESET:")
+        msg.startsWith("ACCESS_DENIED_RESET:") ||
+        msg.startsWith("LOGIN_FAILURE_RESET:")
       ) {
         throw err;
       }
@@ -5059,8 +5105,12 @@ async function runStateMachine(runToken, maxCycles = Infinity) {
         continue;
       }
 
-      if (errorMessage.startsWith("ACCESS_DENIED_RESET:")) {
-        sendLog("Meta showed Access Denied — clearing cookies & reloading Meta...");
+      if (errorMessage.startsWith("ACCESS_DENIED_RESET:") || errorMessage.startsWith("LOGIN_FAILURE_RESET:")) {
+        sendLog(
+          errorMessage.startsWith("LOGIN_FAILURE_RESET:")
+            ? "Meta Login failure (incorrect email/password) — clearing session & restarting clean cycle..."
+            : "Meta showed Access Denied — clearing cookies & reloading Meta..."
+        );
         const oldTabId = context.tabId;
         await clearBrowserSession(context, { silent: false }).catch(() => {});
         await applySessionNetworkProfile(false).catch(() => false);

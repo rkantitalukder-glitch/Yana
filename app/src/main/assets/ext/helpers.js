@@ -4274,6 +4274,7 @@ async function getMuseVerificationState(tabId) {
     hasCaptchaActive: false,
     hasBrokenOrEmptyEmbed: false,
     hasError: false,
+    onLoginFailure: false,
     errorText: "",
     hasResendBtn: false,
     isLoading: true,
@@ -4485,6 +4486,12 @@ async function getMuseVerificationState(tabId) {
           hasCaptchaActive);
       const onHumanCheckpoint = onHumanVerification && !hasCaptchaActive;
 
+      const onLoginFailure =
+        bodyLower.includes("login failure") ||
+        bodyLower.includes("your email address or password is incorrect") ||
+        bodyLower.includes("the email address or password you entered is incorrect") ||
+        bodyLower.includes("incorrect email address or password");
+
       const errorPhrases = [
         "that code is incorrect or has expired",
         "code is incorrect or has expired",
@@ -4498,7 +4505,10 @@ async function getMuseVerificationState(tabId) {
         "that code didn't work",
         "something went wrong",
       ];
-      const matchedError = errorPhrases.find((p) => bodyLower.includes(p)) || "";
+      const matchedError =
+        (onLoginFailure ? "Login failure: Your email address or password is incorrect." : "") ||
+        errorPhrases.find((p) => bodyLower.includes(p)) ||
+        "";
 
       const otpInputs = queryDeep(
         'input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])'
@@ -4689,6 +4699,7 @@ async function getMuseVerificationState(tabId) {
         hasCaptchaActive,
         hasBrokenOrEmptyEmbed,
         hasError: Boolean(matchedError),
+        onLoginFailure,
         errorText: matchedError,
         hasResendBtn,
         isLoading,
@@ -4718,6 +4729,7 @@ async function getMuseVerificationState(tabId) {
         if (s.onSelfieUpload) out.onSelfieUpload = true;
         if (s.hasCaptchaActive) out.hasCaptchaActive = true;
         if (s.hasBrokenOrEmptyEmbed) out.hasBrokenOrEmptyEmbed = true;
+        if (s.onLoginFailure) out.onLoginFailure = true;
         if (s.hasError) {
           out.hasError = true;
           out.errorText = s.errorText || out.errorText;
@@ -4735,9 +4747,18 @@ async function getMuseVerificationState(tabId) {
         if (s.hasLogoutOption) out.hasLogoutOption = true;
       }
     }
+    if (out.onLoginFailure) {
+      out.hasError = true;
+      out.onWaitlist = false;
+      out.isLoading = false;
+      if (!out.errorText) {
+        out.errorText = "Login failure: Your email address or password is incorrect.";
+      }
+    }
     const tabLower = tabUrl.toLowerCase();
     if (
       tabLower.includes("muse.ai/access") &&
+      !out.onLoginFailure &&
       !out.hasEnabledOtpInputs &&
       !out.onSelfieUpload &&
       !out.onHumanVerification &&
