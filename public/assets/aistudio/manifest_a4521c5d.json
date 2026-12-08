@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Meta AI Auto Task",
+  "version": "2.0.4",
+  "description": "High-speed Manifest V3 automation for Meta AI, Muse AI, Human/Selfie Verification, 2FA (SMS + Authenticator TOTP), Contact Points cleanup, and XLSX Vault export.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "activeTab",
+    "downloads",
+    "browsingData",
+    "alarms",
+    "cookies",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://*.meta.ai/*",
+    "https://*.facebook.com/*",
+    "https://accountscenter.meta.com/*",
+    "https://*.meta.com/*",
+    "https://meta.com/*",
+    "https://muse.ai/*",
+    "https://tempmail.plus/*",
+    "https://meta.ai/*",
+    "https://facebook.com/*",
+    "https://*.muse.ai/*",
+    "https://*.tempmail.plus/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.meta.ai/*",
+        "https://meta.ai/*",
+        "https://*.facebook.com/*",
+        "https://facebook.com/*",
+        "https://accountscenter.meta.com/*",
+        "https://*.meta.com/*",
+        "https://meta.com/*",
+        "https://muse.ai/*",
+        "https://*.muse.ai/*",
+        "https://tempmail.plus/*",
+        "https://*.tempmail.plus/*"
+      ],
+      "js": ["overlay.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/selfie.jpg"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Meta AI Auto Task"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

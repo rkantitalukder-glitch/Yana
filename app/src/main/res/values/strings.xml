@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Meta Auto Pro</string>
+    <string name="ready_badge">READY</string>
+    <string name="running_badge">RUNNING</string>
+    <string name="account_password_label">Account Password</string>
+    <string name="account_password_hint">Enter password (min 6 chars)</string>
+    <string name="start_automation">Start Automation</string>
+    <string name="stop_automation">Stop Automation</string>
+    <string name="nav_automation">Browser</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_extensions">Extensions</string>
+    <string name="action_run">Run</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_wipe">Wipe</string>
+    <string name="action_zoom">Zoom</string>
+    <string name="action_unzoom">Grid</string>
+    <string name="add_extension_btn">Add Extension (.zip / .crx)</string>
+    <string name="download_xlsx_btn">Download meta_vault.xlsx</string>
+    <string name="clear_vault_btn">Clear Vault</string>
+    <string name="cd_toggle_password">Toggle password visibility</string>
+    <string name="cd_refresh_tab">Refresh tab</string>
+    <string name="cd_close_zoom">Return to 2x2 grid</string>
+    <string name="cd_delete_extension">Remove extension</string>
+</resources>

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>Worker</title>
+</head>
+<body>
+  <script src="https://appassets.androidplatform.net/ext/chrome_shim.js"></script>
+  <script src="https://appassets.androidplatform.net/ext/background.js"></script>
+  <script>
+    if (window.AndroidWorkerBridge && typeof window.AndroidWorkerBridge.onWorkerReady === "function") {
+      window.AndroidWorkerBridge.onWorkerReady(Number(window.AndroidWorkerBridge.getSlotIndex()));
+    }
+  </script>
+</body>
+</html>

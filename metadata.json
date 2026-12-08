@@ -1,0 +1,8 @@
+{
+  "name": "Remix Meta Auto Pro",
+  "description": "Multi-tab WebView automation browser with unchanged extension engine, 2x2 grid, XLSX vault export, and .zip/.crx extension manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
